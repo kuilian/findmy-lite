@@ -1,0 +1,11 @@
+# 复制为 /etc/findmy-lite.conf，权限建议 640，属主 root，属组运行服务的用户。
+# 不要把填好的配置文件提交到 git。访问密码写在这一份本机文件里即可。
+
+DATA_DIR=/var/lib/findmy-lite
+ANISETTE_URL=https://mac-ani.jkcoxson.com
+LISTEN=127.0.0.1:8765
+# 局域网打开页面时请改成 0.0.0.0:8765，并设置访问密码。
+PIN=
+# 每件配件之间停几秒，避免小电源被一次拉满。
+POLL_PAUSE=3
+KEEP_DAYS=30

@@ -1,0 +1,2 @@
+# 钥匙串解锁在这个分支里。提交号是在低内存 ARM 设备上验证过的版本。
+findmy @ git+https://github.com/parawanderer/FindMy.py.git@7969003ca785658369b650f75d9e7ca519566bf6

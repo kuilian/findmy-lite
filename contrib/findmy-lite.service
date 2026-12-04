@@ -1,0 +1,14 @@
+[Unit]
+Description=Record Find My accessory locations
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=findmy
+Group=findmy
+ExecStart=/opt/findmy-lite/venv/bin/python3 /opt/findmy-lite/findmy_lite.py poll
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=30%
+TimeoutStartSec=25min
+Environment=FINDMY_LITE_CONF=/etc/findmy-lite.conf

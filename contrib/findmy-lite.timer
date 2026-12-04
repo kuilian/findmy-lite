@@ -1,0 +1,10 @@
+[Unit]
+Description=Record Find My locations every 30 minutes
+
+[Timer]
+OnBootSec=20min
+OnUnitActiveSec=30min
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

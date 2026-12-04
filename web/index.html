@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>查找轨迹</title>
+  <style>
+    :root { --pink: #fb7299; --text: #18191c; --text2: #61666d; --text3: #9499a0; --line: #e3e5e7; --fill: #f6f7f8; --bg: #fff; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.5 -apple-system, "Segoe UI", "PingFang SC", sans-serif; color: var(--text); background: #f1f2f3; }
+    header { background: var(--bg); border-bottom: 1px solid var(--line); }
+    .inner { max-width: 880px; margin: 0 auto; padding: 14px 16px 28px; }
+    h1 { margin: 0; padding: 14px 16px; font-size: 18px; }
+    .card { background: var(--bg); border-radius: 10px; padding: 16px; }
+    .bar { display: flex; gap: 8px; margin-bottom: 10px; }
+    select, input, button { font: inherit; }
+    select, input { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--fill); color: var(--text); }
+    button { border: 0; border-radius: 6px; padding: 8px 12px; background: var(--pink); color: #fff; cursor: pointer; }
+    button.ghost { background: var(--fill); color: var(--text2); border: 1px solid var(--line); }
+    #map { height: 42vh; min-height: 220px; border-radius: 8px; background: var(--fill); }
+    .log-head { margin: 12px 0 6px; color: var(--text2); }
+    .log { max-height: 280px; overflow: auto; border-radius: 8px; background: var(--fill); }
+    .log:empty::before { content: "这段日期没有定位记录"; display: block; padding: 10px 12px; color: var(--text3); }
+    .day { position: sticky; top: 0; padding: 8px 12px 4px; background: var(--fill); color: var(--pink); }
+    .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; width: 100%; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: inherit; text-align: left; cursor: pointer; }
+    .row:hover, .row.on { background: #fff; }
+    .when { color: var(--text2); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .row.latest .when { color: var(--pink); }
+    .where { grid-column: 1 / -1; }
+    .meta { color: var(--text3); font-size: 12px; text-align: right; }
+    .msg { min-height: 1.4em; margin-top: 8px; color: var(--text2); }
+    .msg.bad { color: #f85a54; }
+    #login { max-width: 420px; margin: 48px auto; }
+    .hidden { display: none; }
+    @media (max-width: 640px) {
+      .row { grid-template-columns: 1fr; }
+      .meta { text-align: left; }
+    }
+  </style>
+</head>
+<body>
+  <header><h1>查找轨迹</h1></header>
+  <main class="inner">
+    <section id="login" class="card hidden">
+      <div class="bar">
+        <input id="pin" type="password" inputmode="numeric" autocomplete="current-password" placeholder="访问密码" aria-label="访问密码">
+        <button id="loginBtn" type="button">进入</button>
+      </div>
+      <div id="loginMsg" class="msg"></div>
+    </section>
+    <section id="app" class="card hidden">
+      <div class="bar">
+        <select id="trackItem" aria-label="配件"></select>
+        <select id="trackDate" aria-label="日期"><option value="">全部日期</option></select>
+        <button id="refreshBtn" class="ghost" type="button">刷新</button>
+      </div>
+      <div id="map"></div>
+      <div id="trackLogHead" class="log-head">定位记录</div>
+      <div id="trackLog" class="log"></div>
+      <div id="trackMsg" class="msg"></div>
+    </section>
+  </main>
+<script>
+(function () {
+  var trackData = null, trackMap = null, trackLayer = null, leafletLoading = null;
+
+  function say(id, text, good) {
+    var el = document.getElementById(id);
+    el.textContent = text || '';
+    el.className = 'msg' + (good ? '' : ' bad');
+  }
+
+  function api(path, body) {
+    return fetch(path, {
+      method: body ? 'POST' : 'GET',
+      credentials: 'same-origin',
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined
+    }).then(function (res) {
+      return res.json().then(function (data) { data._status = res.status; return data; });
+    });
+  }
+
+  function loadLeaflet() {
+    if (window.L) return Promise.resolve();
+    if (leafletLoading) return leafletLoading;
+    var base = 'https://registry.npmmirror.com/leaflet/1.9.4/files/dist/';
+    var css = document.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = base + 'leaflet.css';
+    document.head.appendChild(css);
+    leafletLoading = new Promise(function (resolve, reject) {
+      var js = document.createElement('script');
+      js.src = base + 'leaflet.js';
+      js.onload = resolve;
+      js.onerror = function () { leafletLoading = null; reject(new Error('leaflet')); };
+      document.head.appendChild(js);
+    });
+    return leafletLoading;
+  }
+
+  function toGcj(lat, lon) {
+    if (lon < 72.004 || lon > 137.8347 || lat < 0.8293 || lat > 55.8271) return [lat, lon];
+    var a = 6378245.0, ee = 0.00669342162296594323, x = lon - 105, y = lat - 35;
+    var dLat = -100 + 2 * x + 3 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x))
+      + (20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2 / 3
+      + (20 * Math.sin(y * Math.PI) + 40 * Math.sin(y / 3 * Math.PI)) * 2 / 3
+      + (160 * Math.sin(y / 12 * Math.PI) + 320 * Math.sin(y * Math.PI / 30)) * 2 / 3;
+    var dLon = 300 + x + 2 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x))
+      + (20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2 / 3
+      + (20 * Math.sin(x * Math.PI) + 40 * Math.sin(x / 3 * Math.PI)) * 2 / 3
+      + (150 * Math.sin(x / 12 * Math.PI) + 300 * Math.sin(x / 30 * Math.PI)) * 2 / 3;
+    var rad = lat / 180 * Math.PI, magic = Math.sin(rad);
+    magic = 1 - ee * magic * magic;
+    var sq = Math.sqrt(magic);
+    dLat = dLat * 180 / ((a * (1 - ee)) / (magic * sq) * Math.PI);
+    dLon = dLon * 180 / (a / sq * Math.cos(rad) * Math.PI);
+    return [lat + dLat, lon + dLon];
+  }
+
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function fmtTime(ts) { return new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false }); }
+  function dayKey(ts) {
+    var d = new Date(ts * 1000);
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  }
+  function dayLabel(key) {
+    var parts = key.split('-');
+    return Number(parts[1]) + '月' + Number(parts[2]) + '日';
+  }
+  function fmtClockOnly(ts) {
+    var d = new Date(ts * 1000);
+    return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+  function distMeters(a, b) {
+    var earth = 6371000;
+    var lat1 = a[1] * Math.PI / 180, lat2 = b[1] * Math.PI / 180;
+    var dLat = (b[1] - a[1]) * Math.PI / 180, dLon = (b[2] - a[2]) * Math.PI / 180;
+    var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return 2 * earth * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  function fmtMove(meters) {
+    if (meters < 30) return '几乎没动';
+    if (meters < 1000) return '移动约 ' + Math.round(meters) + ' 米';
+    return '移动约 ' + (meters / 1000).toFixed(1) + ' 公里';
+  }
+
+  var placeCache = {};
+  try { placeCache = JSON.parse(localStorage.getItem('findmyLitePlaces') || '{}') || {}; } catch (e) { placeCache = {}; }
+  var placeQueue = [], placeBusy = false, placeStopped = false;
+  function placeKey(lat, lon) { return Number(lat).toFixed(4) + ',' + Number(lon).toFixed(4); }
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+  function shortPlace(props) {
+    if (!props) return '';
+    var street = props.street || '';
+    if (street && props.housenumber) street += props.housenumber + '号';
+    var parts = [];
+    [props.name, street, props.locality, props.district, props.city].forEach(function (part) {
+      if (part && parts.indexOf(part) < 0) parts.push(part);
+    });
+    return parts.slice(0, 3).join(' · ');
+  }
+  function savePlaces() {
+    try { localStorage.setItem('findmyLitePlaces', JSON.stringify(placeCache)); } catch (e) {}
+  }
+  function pointPopup(p, place) {
+    return fmtTime(p[0]) + (place ? '<br>' + esc(place) : '') + (p[3] ? '<br>误差约 ' + p[3] + ' 米' : '');
+  }
+  function applyPlaces() {
+    var rows = document.querySelectorAll('#trackLog .row');
+    for (var i = 0; i < rows.length; i++) {
+      var name = placeCache[rows[i].getAttribute('data-key')];
+      if (!name) continue;
+      var where = rows[i].querySelector('.where');
+      if (where) where.textContent = name;
+      if (rows[i]._marker && rows[i]._point) rows[i]._marker.setPopupContent(pointPopup(rows[i]._point, name));
+    }
+  }
+  function pumpPlaces() {
+    if (placeBusy || placeStopped || !placeQueue.length) return;
+    placeBusy = true;
+    var job = placeQueue.shift();
+    fetch('https://photon.komoot.io/reverse?lat=' + encodeURIComponent(job.lat) + '&lon=' + encodeURIComponent(job.lon))
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
+      .then(function (data) {
+        var feat = data && data.features && data.features[0];
+        placeCache[job.key] = feat ? shortPlace(feat.properties) : '';
+        savePlaces();
+        applyPlaces();
+      })
+      .catch(function (err) {
+        var msg = String(err);
+        if (msg.indexOf('Failed to fetch') >= 0 || msg.indexOf('NetworkError') >= 0) {
+          placeStopped = true;
+          placeQueue = [];
+        }
+      })
+      .then(function () {
+        placeBusy = false;
+        if (!placeStopped) setTimeout(pumpPlaces, 350);
+      });
+  }
+  function enqueuePlaces(pts) {
+    placeQueue = [];
+    if (placeStopped) return;
+    var seen = {};
+    for (var i = pts.length - 1; i >= 0; i--) {
+      var key = placeKey(pts[i][1], pts[i][2]);
+      if (seen[key] || Object.prototype.hasOwnProperty.call(placeCache, key)) continue;
+      seen[key] = 1;
+      placeQueue.push({ key: key, lat: pts[i][1], lon: pts[i][2] });
+    }
+    pumpPlaces();
+  }
+
+  function fillTrackDates(points) {
+    var sel = document.getElementById('trackDate');
+    var keep = sel.value;
+    var counts = {}, order = [];
+    (points || []).forEach(function (p) {
+      var key = dayKey(p[0]);
+      if (!counts[key]) { counts[key] = 0; order.push(key); }
+      counts[key] += 1;
+    });
+    order.sort().reverse();
+    sel.innerHTML = '';
+    var all = document.createElement('option');
+    all.value = '';
+    all.textContent = '全部日期';
+    sel.appendChild(all);
+    order.forEach(function (key) {
+      var opt = document.createElement('option');
+      opt.value = key;
+      opt.textContent = dayLabel(key) + '（' + counts[key] + '）';
+      sel.appendChild(opt);
+    });
+    sel.value = keep && counts[keep] ? keep : '';
+    return sel.value;
+  }
+
+  function renderTrackLog(pts, markers) {
+    var box = document.getElementById('trackLog');
+    var head = document.getElementById('trackLogHead');
+    box.innerHTML = '';
+    head.textContent = pts.length ? ('定位记录 · ' + pts.length + ' 条，新的在上') : '定位记录';
+    var lastDay = '';
+    for (var i = pts.length - 1; i >= 0; i--) {
+      var p = pts[i];
+      var day = dayKey(p[0]);
+      if (day !== lastDay) {
+        var dayCount = 0;
+        for (var j = 0; j < pts.length; j++) if (dayKey(pts[j][0]) === day) dayCount += 1;
+        var dayRow = document.createElement('div');
+        dayRow.className = 'day';
+        dayRow.textContent = dayLabel(day) + ' · ' + dayCount + ' 条';
+        box.appendChild(dayRow);
+        lastDay = day;
+      }
+      var latest = i === pts.length - 1;
+      var move = i === 0 ? '最早一条' : fmtMove(distMeters(pts[i - 1], p));
+      var key = placeKey(p[1], p[2]);
+      var coord = p[1].toFixed(5) + ', ' + p[2].toFixed(5);
+      var row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'row' + (latest ? ' latest' : '');
+      row.setAttribute('data-key', key);
+      row._marker = markers[i];
+      row._point = p;
+      var when = document.createElement('span');
+      when.className = 'when';
+      when.textContent = (latest ? '最新 ' : '') + fmtClockOnly(p[0]);
+      var meta = document.createElement('span');
+      meta.className = 'meta';
+      meta.textContent = (p[3] ? ('误差约 ' + p[3] + ' 米') : '误差未知') + ' · ' + move;
+      var where = document.createElement('span');
+      where.className = 'where';
+      where.title = coord;
+      where.textContent = placeCache[key] || coord;
+      row.appendChild(when);
+      row.appendChild(meta);
+      row.appendChild(where);
+      (function (marker, rowEl) {
+        row.addEventListener('click', function () {
+          var rows = box.querySelectorAll('.row');
+          for (var k = 0; k < rows.length; k++) rows[k].classList.remove('on');
+          rowEl.classList.add('on');
+          if (!marker) return;
+          trackMap.setView(marker.getLatLng(), Math.max(trackMap.getZoom(), 16));
+          marker.openPopup();
+        });
+      })(markers[i], row);
+      box.appendChild(row);
+    }
+    enqueuePlaces(pts);
+  }
+
+  function drawTrack() {
+    if (!trackMap || !trackData) return;
+    var item = (trackData.items || []).filter(function (it) {
+      return it.id === document.getElementById('trackItem').value;
+    })[0];
+    if (trackLayer) trackLayer.remove();
+    trackLayer = L.layerGroup().addTo(trackMap);
+    if (!item) {
+      renderTrackLog([], []);
+      say('trackMsg', '还没有记录到配件', false);
+      return;
+    }
+    var day = fillTrackDates(item.points);
+    var pts = item.points.filter(function (p) { return !day || dayKey(p[0]) === day; });
+    if (!pts.length) {
+      renderTrackLog([], []);
+      say('trackMsg', '这一天没有定位点。配件在你自己的苹果设备旁边时，不会有别人上报位置。', false);
+      return;
+    }
+    var latlngs = pts.map(function (p) { return toGcj(p[1], p[2]); });
+    var markers = [];
+    L.polyline(latlngs, { color: '#fb7299', weight: 3, opacity: 0.8 }).addTo(trackLayer);
+    pts.forEach(function (p, i) {
+      var last = i === pts.length - 1;
+      markers.push(L.circleMarker(latlngs[i], {
+        radius: last ? 8 : 4,
+        color: last ? '#fb7299' : '#00aeec',
+        fillOpacity: last ? 0.9 : 0.6,
+        weight: last ? 3 : 1
+      }).bindPopup(pointPopup(p, placeCache[placeKey(p[1], p[2])] || '')).addTo(trackLayer));
+    });
+    renderTrackLog(pts, markers);
+    trackMap.fitBounds(L.latLngBounds(latlngs).pad(0.2), { maxZoom: 17 });
+    say('trackMsg', pts.length + ' 个定位点，最后一次：' + fmtTime(pts[pts.length - 1][0]), true);
+  }
+
+  function showApp() {
+    document.getElementById('login').classList.add('hidden');
+    document.getElementById('app').classList.remove('hidden');
+  }
+
+  function refreshTrack() {
+    var btn = document.getElementById('refreshBtn');
+    btn.disabled = true;
+    say('trackMsg', '正在加载…', true);
+    Promise.all([api('/api/track'), loadLeaflet()]).then(function (res) {
+      var data = res[0];
+      if (data._status === 401) {
+        document.getElementById('app').classList.add('hidden');
+        document.getElementById('login').classList.remove('hidden');
+        say('loginMsg', data.message || '请先输入访问密码', false);
+        return;
+      }
+      showApp();
+      if (!trackMap) {
+        trackMap = L.map('map', { attributionControl: false }).setView([35, 105], 4);
+        L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
+          subdomains: '1234', maxZoom: 18
+        }).addTo(trackMap);
+      }
+      trackMap.invalidateSize();
+      if (!data.track) {
+        var st = data.status;
+        say('trackMsg', st && st.message ? st.message : '还没有轨迹。先在设备上运行 setup，再运行 poll。', false);
+        return;
+      }
+      trackData = data.track;
+      var sel = document.getElementById('trackItem');
+      var keep = sel.value;
+      sel.innerHTML = '';
+      trackData.items.forEach(function (it) {
+        var opt = document.createElement('option');
+        opt.value = it.id;
+        opt.textContent = it.name + '（' + it.points.length + '）';
+        sel.appendChild(opt);
+      });
+      if (keep) sel.value = keep;
+      if (!sel.value && sel.options.length) sel.value = sel.options[0].value;
+      drawTrack();
+      if (data.status && !data.status.ok) say('trackMsg', '最近一次记录失败：' + data.status.message, false);
+    }).catch(function () {
+      say('trackMsg', '地图或轨迹数据加载失败', false);
+    }).then(function () { btn.disabled = false; });
+  }
+
+  document.getElementById('loginBtn').addEventListener('click', function () {
+    api('/api/login', { pin: document.getElementById('pin').value }).then(function (data) {
+      if (!data.ok) { say('loginMsg', data.message || '访问密码不对', false); return; }
+      refreshTrack();
+    });
+  });
+  document.getElementById('pin').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') document.getElementById('loginBtn').click();
+  });
+  document.getElementById('refreshBtn').addEventListener('click', refreshTrack);
+  document.getElementById('trackItem').addEventListener('change', drawTrack);
+  document.getElementById('trackDate').addEventListener('change', drawTrack);
+  refreshTrack();
+})();
+</script>
+</body>
+</html>

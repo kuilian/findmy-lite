@@ -1,0 +1,15 @@
+[Unit]
+Description=Find My track page
+After=network-online.target
+
+[Service]
+Type=simple
+User=findmy
+Group=findmy
+ExecStart=/opt/findmy-lite/venv/bin/python3 /opt/findmy-lite/findmy_lite.py serve
+Restart=on-failure
+RestartSec=2
+Environment=FINDMY_LITE_CONF=/etc/findmy-lite.conf
+
+[Install]
+WantedBy=multi-user.target
